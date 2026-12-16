@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { getAccessJwks, verifyAccessJwt } from './access';
 import { escapeHtml, layout, statusBadge } from './render';
 
 interface Env {
@@ -8,6 +9,9 @@ interface Env {
   CONSOLE_USER?: string;
   CONSOLE_PASSWORD?: string;
   CONSOLE_DEV_OPEN?: string;
+  /** When both are set, only a valid Cloudflare Access assertion is accepted. */
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -38,6 +42,28 @@ app.use('*', async (c, next) => {
   if (c.req.path === '/health') {
     await next();
     return;
+  }
+
+  const teamDomain = c.env.CF_ACCESS_TEAM_DOMAIN?.trim();
+  const audience = c.env.CF_ACCESS_AUD?.trim();
+  if (teamDomain || audience) {
+    if (!teamDomain || !audience) {
+      return c.text('Console Access configuration is incomplete.', 503);
+    }
+    const assertion = c.req.header('cf-access-jwt-assertion');
+    if (!assertion) {
+      return c.text('Cloudflare Access required', 403);
+    }
+    try {
+      const jwks = await getAccessJwks(teamDomain);
+      if (await verifyAccessJwt(assertion, { aud: audience, jwks })) {
+        await next();
+        return;
+      }
+    } catch {
+      // fall through to deny
+    }
+    return c.text('Cloudflare Access denied', 403);
   }
 
   const password = c.env.CONSOLE_PASSWORD;

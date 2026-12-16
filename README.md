@@ -94,8 +94,14 @@ curl -X POST "$FLARE/api/setup" -H "Authorization: Bearer $BOOTSTRAP_TOKEN" \
 
 Deploy with `pnpm --filter @flare/console exec wrangler deploy`, then set
 `CONSOLE_PASSWORD` and `FLARE_TOKEN` as Worker secrets and `FLARE_API_URL` as a
-var. The console fails closed when `CONSOLE_PASSWORD` is unset. Put Cloudflare
-Access in front for SSO; Basic auth is the fallback for self-hosters without it.
+var. The console fails closed when `CONSOLE_PASSWORD` is unset.
+
+To use Cloudflare Access instead of Basic auth, set `CF_ACCESS_TEAM_DOMAIN`
+(`team.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the Access application's
+audience tag). When both are present, Basic auth is disabled and every request
+must carry a valid `cf-access-jwt-assertion`; the Worker verifies the audience,
+expiry and ES256 signature against the team's JWKS. Requests without a valid
+assertion get 403, including requests arriving outside Access.
 
 ## Deploy
 

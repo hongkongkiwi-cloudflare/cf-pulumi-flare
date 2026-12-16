@@ -1,6 +1,11 @@
 # Copy to .dev.vars for local development. Never commit real values.
 
-# Required. The console refuses to serve without it.
+# Optional: Cloudflare Access. Set both to require a signed assertion and
+# disable Basic auth.
+# CF_ACCESS_TEAM_DOMAIN=team.cloudflareaccess.com
+# CF_ACCESS_AUD=
+
+# Required. The console refuses to serve without it (when Access is not used).
 CONSOLE_PASSWORD=
 
 # Optional login name for Basic auth. Defaults to admin.
