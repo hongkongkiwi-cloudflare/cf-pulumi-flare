@@ -233,6 +233,9 @@ insights.get('/api/v1/audit', async (c) => {
 
 insights.get('/api/v1/tokens', async (c) => {
   const principal = await authenticate(c);
+  if (principal.role !== 'admin') {
+    throw forbidden('only admin tokens can list tokens');
+  }
   const { results } = await c.env.DB.prepare(
     `SELECT id, name, login, role, created_at, last_used_at FROM tokens
       WHERE org = ? ORDER BY created_at DESC`,

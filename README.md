@@ -125,6 +125,26 @@ curl -X POST "$FLARE/api/v1/tokens" -H "Authorization: token $ADMIN_TOKEN" \
 so a deployment cannot lock itself out. Token secrets are returned once and only
 stored as SHA-256 hashes.
 
+### Migrating a stack from Pulumi Cloud
+
+The checkpoint embeds its secrets provider, so re-key the stack before exporting:
+
+```sh
+# still pointed at Pulumi Cloud
+pulumi stack change-secrets-provider passphrase   # uses PULUMI_CONFIG_PASSPHRASE
+pulumi stack export --stack acme/app/prod > state.json
+
+# pointed at Flare
+export PULUMI_BACKEND_URL=https://flare.example.com
+pulumi login "$PULUMI_BACKEND_URL"
+pulumi stack init acme/app/prod
+pulumi stack import --file state.json
+pulumi stack change-secrets-provider service      # re-encrypt under Flare
+```
+
+Do not skip the first re-key: the exported state is encrypted by the source
+provider, and the new backend cannot decrypt it.
+
 ## Security
 
 - Access tokens are `flare_<id>.<secret>`; only a SHA-256 of the secret is stored.

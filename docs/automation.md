@@ -81,3 +81,24 @@ intentional: a preview reads a consistent checkpoint.
 - No approval gates. Use GitHub Environments and required reviewers.
 - No policy enforcement server-side. Run Crossguard in the workflow.
 - No ESC. Put environment secrets in GitHub Actions secrets for now.
+
+## Cost and policy in the workflow
+
+Neither needs backend support; both are CLI steps in the same job:
+
+```yaml
+- name: Policy check
+  run: pulumi preview --policy-pack ./policies --diff
+
+- name: Cost estimate
+  if: env.INFRACOST_API_KEY != ''
+  run: |
+    pulumi preview --json > plan.json
+    curl -sS -X POST https://pricing.api.infracost.io/breakdown \
+      -H "X-Api-Key: $INFRACOST_API_KEY" \
+      -F "planFile=@plan.json" > breakdown.json
+```
+
+A policy failure exits non-zero and stops the job before `pulumi up`, which is the
+same gate Pulumi Cloud enforces server-side.
+
