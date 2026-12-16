@@ -1,0 +1,103 @@
+# cf-pulumi-flare
+
+A Pulumi-compatible state and update backend that runs on Cloudflare Workers. It
+speaks the same HTTP API as Pulumi Cloud, so the stock `pulumi` CLI works without a
+fork, wrapper, or custom provider.
+
+Status: early. The CLI compatibility path is proven end to end against
+`pulumi v3.280.0`; the operator console and deployment features are next.
+
+## What works
+
+| Command                                     | Notes                                                            |
+| ------------------------------------------- | ---------------------------------------------------------------- |
+| `pulumi login <url>`                        | Access token from `PULUMI_ACCESS_TOKEN` or `pulumi login` prompt |
+| `pulumi whoami`                             | Token owner and organization                                     |
+| `pulumi stack init/ls/select/rm`            | Org/project/stack namespaces, tags                               |
+| `pulumi up`                                 | Combined `begin-update`, full checkpoints, service secrets       |
+| `pulumi preview` / `refresh` / `destroy`    | Same update engine and lease model                               |
+| `pulumi config set --secret`                | Server-side envelope encryption                                  |
+| `pulumi stack output` / `export` / `import` | Checkpoints in R2                                                |
+| `pulumi stack history`                      | Update history from D1                                           |
+
+Not implemented: deployments (Pulumi Deployments), ESC / `pulumi env`, the
+package registry, policy packs, delta checkpoints, journaling, and drift
+schedules. Those endpoints return 404 or an explicit "unsupported" error.
+
+## Local development
+
+Requirements: Node 22.22+, pnpm 11, the Pulumi CLI, and Wrangler (installed as a
+dependency).
+
+```sh
+pnpm install
+cp packages/api/.dev.vars.example packages/api/.dev.vars
+# fill BOOTSTRAP_TOKEN and a base64 32-byte ENCRYPTION_MASTER_KEY
+openssl rand -base64 32   # use for both values
+
+pnpm db:migrate:local
+pnpm dev                  # http://127.0.0.1:8787
+
+curl -X POST http://127.0.0.1:8787/api/setup \
+  -H "Authorization: Bearer $BOOTSTRAP_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"org":"acme","login":"andy"}'
+# returns a flare_<id>.<secret> token
+```
+
+Then point the CLI at it:
+
+```sh
+export PULUMI_ACCESS_TOKEN=flare_...
+export PULUMI_BACKEND_URL=http://127.0.0.1:8787
+pulumi login http://127.0.0.1:8787
+pulumi stack init acme/my-project/prod
+pulumi up --yes
+```
+
+### Compatibility check
+
+`pnpm compat` starts a fresh local Worker, applies migrations to an isolated
+state directory, and drives the real CLI through login, stack lifecycle, updates,
+secrets, export/import and destroy. Run it after touching routing, auth, or
+checkpoint handling.
+
+## Deploy
+
+```sh
+cd packages/api
+pnpm exec wrangler d1 create cf-pulumi-flare          # copy the database_id
+pnpm exec wrangler r2 bucket create cf-pulumi-flare-state
+# set database_id in wrangler.jsonc
+pnpm exec wrangler d1 migrations apply cf-pulumi-flare --remote
+pnpm exec wrangler secret put BOOTSTRAP_TOKEN
+pnpm exec wrangler secret put ENCRYPTION_MASTER_KEY
+pnpm exec wrangler deploy
+```
+
+`POST /api/setup` is the only bootstrap path. Disable it afterwards by removing
+the `BOOTSTRAP_TOKEN` secret; existing tokens keep working.
+
+## Security
+
+- Access tokens are `flare_<id>.<secret>`; only a SHA-256 of the secret is stored.
+- Update leases use a separate random token, hashed in D1, with a 30-minute expiry
+  and renewal.
+- Each stack gets its own AES-256-GCM data key, wrapped by `ENCRYPTION_MASTER_KEY`
+  and bound to the stack id as additional data.
+- Tokens are scoped to one organization. Read-only tokens are rejected on writes.
+- Checkpoints and events are never served from `/_cf/` or any static path; every
+  read goes through authorization.
+
+Do not commit `.dev.vars`, plaintext state, or real tokens. State lives in R2 and
+D1, not in the repository.
+
+## Docs
+
+- [Architecture](docs/architecture.md)
+- [Protocol notes](docs/protocol.md) — the CLI behaviours that shaped the endpoints
+
+## License
+
+Apache-2.0. Pulumi is a trademark of Pulumi Corporation. This project is
+independent and not affiliated with or endorsed by Pulumi.

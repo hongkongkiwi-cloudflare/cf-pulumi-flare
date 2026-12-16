@@ -1,0 +1,11 @@
+# Copy to .dev.vars for local development. Never commit real values.
+
+# Required for POST /api/setup. Generate with: openssl rand -base64 32
+BOOTSTRAP_TOKEN=
+
+# Required for the service secrets provider. Base64 of exactly 32 random bytes:
+#   openssl rand -base64 32
+ENCRYPTION_MASTER_KEY=
+
+# Optional. Defaults to 0.1.0.
+API_VERSION=0.1.0

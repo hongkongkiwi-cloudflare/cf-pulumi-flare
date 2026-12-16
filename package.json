@@ -1,0 +1,22 @@
+{
+  "name": "cf-pulumi-flare",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.13.1",
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @flare/api dev",
+    "db:migrate:local": "pnpm --filter @flare/api db:migrate:local",
+    "compat": "node scripts/compat/run.mjs",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r lint",
+    "format": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.8",
+    "typescript": "^5.9.3"
+  }
+}
