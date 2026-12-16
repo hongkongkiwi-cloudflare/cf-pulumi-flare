@@ -7,6 +7,7 @@ import { cryptoRoutes } from './routes/crypto';
 import { insights } from './routes/insights';
 import { meta } from './routes/meta';
 import { stacks } from './routes/stacks';
+import { tokens } from './routes/tokens';
 import { updates } from './routes/updates';
 import { user } from './routes/user';
 
@@ -34,6 +35,7 @@ app.route('/', user);
 app.route('/', stacks);
 app.route('/', insights);
 app.route('/', automation);
+app.route('/', tokens);
 app.route('/', cryptoRoutes);
 app.route('/', updates);
 

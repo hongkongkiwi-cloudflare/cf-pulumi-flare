@@ -113,6 +113,18 @@ pnpm exec wrangler deploy
 `POST /api/setup` is the only bootstrap path. Disable it afterwards by removing
 the `BOOTSTRAP_TOKEN` secret; existing tokens keep working.
 
+Create scoped tokens with an admin token:
+
+```sh
+curl -X POST "$FLARE/api/v1/tokens" -H "Authorization: token $ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"name":"ci","role":"write"}'
+```
+
+`role` is `read`, `write`, or `admin`. Revoking the last admin token is refused,
+so a deployment cannot lock itself out. Token secrets are returned once and only
+stored as SHA-256 hashes.
+
 ## Security
 
 - Access tokens are `flare_<id>.<secret>`; only a SHA-256 of the secret is stored.
