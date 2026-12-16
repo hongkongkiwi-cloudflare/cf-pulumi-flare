@@ -159,6 +159,23 @@ provider, and the new backend cannot decrypt it.
 Do not commit `.dev.vars`, plaintext state, or real tokens. State lives in R2 and
 D1, not in the repository.
 
+### Rotating the master key
+
+Stack data keys are wrapped by `ENCRYPTION_MASTER_KEY`. Rotation is one extra
+secret and one API call:
+
+```sh
+pnpm exec wrangler secret put ENCRYPTION_MASTER_KEY_PREVIOUS   # the old key
+pnpm exec wrangler secret put ENCRYPTION_MASTER_KEY            # the new key
+curl -X POST "$FLARE/api/v1/admin/rotate-key" \
+  -H "Authorization: token $ADMIN_TOKEN"                       # {"rotated": N}
+pnpm exec wrangler secret delete ENCRYPTION_MASTER_KEY_PREVIOUS
+```
+
+While the previous key is set, reads of keys still wrapped under it succeed and
+are rewrapped lazily on use. Remove the previous secret only after `rotate-key`
+reports the expected count; afterwards old ciphertexts no longer decrypt.
+
 ## Docs
 
 - [Architecture](docs/architecture.md)

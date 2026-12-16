@@ -183,12 +183,17 @@ automation.post('/api/v1/stacks/:org/:project/:stack/dispatch', async (c) => {
   }
 
   try {
-    await dispatchWorkflow(c.env.GITHUB_TOKEN, target, {
-      org: row.org,
-      project: row.project,
-      stack: row.stack,
-      command: body.command,
-    });
+    await dispatchWorkflow(
+      c.env.GITHUB_TOKEN,
+      target,
+      {
+        org: row.org,
+        project: row.project,
+        stack: row.stack,
+        command: body.command,
+      },
+      { apiBase: c.env.GITHUB_API_URL },
+    );
   } catch (error) {
     await recordDispatch(
       c.env,
@@ -302,7 +307,8 @@ export async function scanForDrift(
       continue;
     }
     const recent = await env.DB.prepare(
-      'SELECT id FROM dispatches WHERE stack_id = ? AND created_at > ? LIMIT 1',
+      `SELECT id FROM dispatches
+        WHERE stack_id = ? AND detail = 'drift' AND created_at > ? LIMIT 1`,
     )
       .bind(row.id, new Date(Date.now() - 10 * 60 * 1000).toISOString())
       .first();
@@ -312,12 +318,17 @@ export async function scanForDrift(
     }
 
     try {
-      await dispatchWorkflow(env.GITHUB_TOKEN, target, {
-        org: row.org,
-        project: row.project,
-        stack: row.stack,
-        command: 'preview',
-      });
+      await dispatchWorkflow(
+        env.GITHUB_TOKEN,
+        target,
+        {
+          org: row.org,
+          project: row.project,
+          stack: row.stack,
+          command: 'preview',
+        },
+        { apiBase: env.GITHUB_API_URL },
+      );
       await recordDispatch(env, row, target, 'preview', 'dispatched', actor, 'drift');
       await env.DB.prepare('UPDATE stacks SET drift_checked_at = ? WHERE id = ?')
         .bind(nowIso(), row.id)

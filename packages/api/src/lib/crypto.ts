@@ -29,16 +29,26 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return bytesToB64(bytes);
 }
 
-export function loadMasterKey(env: Env): Uint8Array {
-  const configured = env.ENCRYPTION_MASTER_KEY;
-  if (!configured) {
-    throw badRequest('ENCRYPTION_MASTER_KEY is not configured');
+function parseMasterKey(value: string | undefined, label: string): Uint8Array {
+  if (!value) {
+    throw badRequest(`${label} is not configured`);
   }
-  const raw = b64ToBytes(configured);
+  const raw = b64ToBytes(value);
   if (raw.byteLength !== 32) {
-    throw badRequest('ENCRYPTION_MASTER_KEY must decode to 32 bytes');
+    throw badRequest(`${label} must decode to 32 bytes`);
   }
   return raw;
+}
+
+export function loadMasterKey(env: Env): Uint8Array {
+  return parseMasterKey(env.ENCRYPTION_MASTER_KEY, 'ENCRYPTION_MASTER_KEY');
+}
+
+export function loadPreviousMasterKey(env: Env): Uint8Array | null {
+  if (!env.ENCRYPTION_MASTER_KEY_PREVIOUS) {
+    return null;
+  }
+  return parseMasterKey(env.ENCRYPTION_MASTER_KEY_PREVIOUS, 'ENCRYPTION_MASTER_KEY_PREVIOUS');
 }
 
 async function importAesKey(raw: Uint8Array, usages: KeyUsage[]): Promise<CryptoKey> {
@@ -83,21 +93,65 @@ export async function unwrapKey(
 }
 
 /**
+ * Tries each key in order. Used during master-key rotation so values wrapped
+ * under the previous key still decrypt while rows are being rewrapped.
+ */
+export async function unwrapWithKeys(
+  keys: Uint8Array[],
+  wrapped: string,
+  aad: string,
+): Promise<{ key: Uint8Array; index: number }> {
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index];
+    if (!key) {
+      continue;
+    }
+    try {
+      return { key: await unwrapKey(key, wrapped, aad), index };
+    } catch {
+      // try the next key
+    }
+  }
+  throw badRequest('unable to unwrap the stack key');
+}
+
+export function masterKeyRing(env: Env): Uint8Array[] {
+  const current = loadMasterKey(env);
+  const previous = loadPreviousMasterKey(env);
+  return previous ? [current, previous] : [current];
+}
+
+/**
  * Returns the stack's data encryption key, creating and wrapping one on first
  * use. The D1 primary key makes concurrent creation safe: the loser re-reads.
+ * Keys wrapped under ENCRYPTION_MASTER_KEY_PREVIOUS are rewrapped lazily.
  */
 export async function getStackDek(env: Env, stackId: string): Promise<Uint8Array> {
   const existing = await env.DB.prepare('SELECT wrapped_key FROM stack_keys WHERE stack_id = ?')
     .bind(stackId)
     .first<{ wrapped_key: string }>();
 
-  const master = loadMasterKey(env);
+  const [current, previous] = masterKeyRing(env) as [Uint8Array, Uint8Array | undefined];
+  if (!current) {
+    throw badRequest('ENCRYPTION_MASTER_KEY is not configured');
+  }
   if (existing) {
-    return unwrapKey(master, existing.wrapped_key, stackId);
+    const { key, index } = await unwrapWithKeys(
+      previous ? [current, previous] : [current],
+      existing.wrapped_key,
+      stackId,
+    );
+    if (index > 0) {
+      const rewrapped = await wrapKey(current, key, stackId);
+      await env.DB.prepare('UPDATE stack_keys SET wrapped_key = ? WHERE stack_id = ?')
+        .bind(rewrapped, stackId)
+        .run();
+    }
+    return key;
   }
 
   const dek = crypto.getRandomValues(new Uint8Array(32));
-  const wrapped = await wrapKey(master, dek, stackId);
+  const wrapped = await wrapKey(current, dek, stackId);
   await env.DB.prepare(
     'INSERT OR IGNORE INTO stack_keys (stack_id, wrapped_key, created_at) VALUES (?, ?, ?)',
   )
@@ -110,7 +164,53 @@ export async function getStackDek(env: Env, stackId: string): Promise<Uint8Array
   if (!stored) {
     throw badRequest('unable to persist the stack key');
   }
-  return unwrapKey(master, stored.wrapped_key, stackId);
+  const resolved = await unwrapWithKeys(
+    previous ? [current, previous] : [current],
+    stored.wrapped_key,
+    stackId,
+  );
+  return resolved.key;
+}
+
+/**
+ * Rewraps every stack key under the current master key. Requires
+ * ENCRYPTION_MASTER_KEY_PREVIOUS and a different current key.
+ */
+export async function rewrapAllStackKeys(env: Env): Promise<number> {
+  const current = loadMasterKey(env);
+  const previous = loadPreviousMasterKey(env);
+  if (!previous) {
+    throw badRequest('set ENCRYPTION_MASTER_KEY_PREVIOUS before rotating');
+  }
+  if (previous.byteLength === current.byteLength && previous.every((b, i) => b === current[i])) {
+    throw badRequest('ENCRYPTION_MASTER_KEY and ENCRYPTION_MASTER_KEY_PREVIOUS are identical');
+  }
+
+  let rewrapped = 0;
+  let cursor = '';
+  for (;;) {
+    const { results } = await env.DB.prepare(
+      `SELECT stack_id, wrapped_key FROM stack_keys WHERE stack_id > ? ORDER BY stack_id LIMIT 200`,
+    )
+      .bind(cursor)
+      .all<{ stack_id: string; wrapped_key: string }>();
+    if (results.length === 0) {
+      break;
+    }
+    for (const row of results) {
+      const { key } = await unwrapWithKeys([current, previous], row.wrapped_key, row.stack_id);
+      const next = await wrapKey(current, key, row.stack_id);
+      await env.DB.prepare('UPDATE stack_keys SET wrapped_key = ? WHERE stack_id = ?')
+        .bind(next, row.stack_id)
+        .run();
+      rewrapped += 1;
+      cursor = row.stack_id;
+    }
+    if (results.length < 200) {
+      break;
+    }
+  }
+  return rewrapped;
 }
 
 /** Ciphertext layout: version byte 1, 12-byte IV, AES-GCM ciphertext. */

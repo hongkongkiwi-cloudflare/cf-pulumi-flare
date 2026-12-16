@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppEnv, Env } from './env';
 import { ApiError, errorBody } from './lib/errors';
+import { admin } from './routes/admin';
 import { automation, scanForDrift } from './routes/automation';
 import { cryptoRoutes } from './routes/crypto';
 import { insights } from './routes/insights';
@@ -36,6 +37,7 @@ app.route('/', stacks);
 app.route('/', insights);
 app.route('/', automation);
 app.route('/', tokens);
+app.route('/', admin);
 app.route('/', cryptoRoutes);
 app.route('/', updates);
 

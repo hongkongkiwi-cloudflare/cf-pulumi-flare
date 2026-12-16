@@ -39,6 +39,17 @@ describe('buildDispatchRequest', () => {
     );
     expect(request.url).toContain('.github%2Fworkflows%2Fpulumi.yml');
   });
+
+  it('honours a custom API base for tests and GitHub Enterprise', () => {
+    const request = buildDispatchRequest(
+      { repo: 'acme/infra', workflow: 'pulumi.yml', ref: 'main' },
+      { org: 'acme', project: 'app', stack: 'prod', command: 'update' },
+      'http://127.0.0.1:9999/',
+    );
+    expect(request.url).toBe(
+      'http://127.0.0.1:9999/repos/acme/infra/actions/workflows/pulumi.yml/dispatches',
+    );
+  });
 });
 
 describe('validation', () => {

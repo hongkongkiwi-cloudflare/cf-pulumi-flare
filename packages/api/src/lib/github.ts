@@ -21,22 +21,30 @@ export function isDeployCommand(value: unknown): value is DeployCommand {
 export function buildDispatchRequest(
   target: DispatchTarget,
   inputs: DispatchInputs,
+  apiBase = 'https://api.github.com',
 ): { url: string; body: string } {
+  const base = apiBase.replace(/\/$/, '');
   return {
-    url: `https://api.github.com/repos/${target.repo}/actions/workflows/${encodeURIComponent(
+    url: `${base}/repos/${target.repo}/actions/workflows/${encodeURIComponent(
       target.workflow,
     )}/dispatches`,
     body: JSON.stringify({ ref: target.ref, inputs }),
   };
 }
 
+export interface DispatchOptions {
+  apiBase?: string;
+  fetchImpl?: typeof fetch;
+}
+
 export async function dispatchWorkflow(
   token: string,
   target: DispatchTarget,
   inputs: DispatchInputs,
-  fetchImpl: typeof fetch = fetch,
+  options: DispatchOptions = {},
 ): Promise<void> {
-  const request = buildDispatchRequest(target, inputs);
+  const request = buildDispatchRequest(target, inputs, options.apiBase);
+  const fetchImpl = options.fetchImpl ?? fetch;
   const response = await fetchImpl(request.url, {
     method: 'POST',
     headers: {

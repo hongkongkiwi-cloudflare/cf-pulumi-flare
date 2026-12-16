@@ -2,6 +2,7 @@
 // End-to-end compatibility check: real pulumi CLI against a local Worker.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +14,8 @@ const pulumiHome = join(tmp, 'pulumi-home');
 const persistTo = join(tmp, 'state');
 const port = Number(process.env.FLARE_COMPAT_PORT ?? 8899);
 const baseUrl = `http://127.0.0.1:${port}`;
+const githubPort = Number(process.env.FLARE_COMPAT_GITHUB_PORT ?? 8898);
+const githubUrl = `http://127.0.0.1:${githubPort}`;
 
 const log = (message) => console.log(`\n[compat] ${message}`);
 
@@ -62,6 +65,32 @@ async function waitForHealth(timeoutMs = 60_000) {
   throw new Error('Worker did not become healthy');
 }
 
+async function api(token, method, path, body) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      authorization: `token ${token}`,
+      ...(body ? { 'content-type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: response.status, json, text };
+}
+
+function check(condition, message) {
+  if (!condition) {
+    fail(message);
+    throw new Error(message);
+  }
+}
+
 async function main() {
   ensureDevVars();
   rmSync(tmp, { recursive: true, force: true });
@@ -72,6 +101,20 @@ async function main() {
     join(projectDir, 'Pulumi.yaml'),
     ['name: flare-compat', 'runtime: yaml', 'description: empty program', ''].join('\n'),
   );
+
+  const githubRequests = [];
+  const githubStub = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk;
+    });
+    request.on('end', () => {
+      githubRequests.push({ method: request.method, url: request.url, body });
+      response.writeHead(204);
+      response.end();
+    });
+  });
+  await new Promise((resolveListen) => githubStub.listen(githubPort, '127.0.0.1', resolveListen));
 
   log('apply migrations');
   run('pnpm', [
@@ -102,6 +145,14 @@ async function main() {
       String(port),
       '--persist-to',
       persistTo,
+      '--var',
+      `GITHUB_API_URL:${githubUrl}`,
+      '--var',
+      'GITHUB_TOKEN:compat-token',
+      '--var',
+      'GITHUB_REPO:compat/infra',
+      '--var',
+      'GITHUB_WORKFLOW:pulumi.yml',
     ],
     { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
   );
@@ -181,6 +232,65 @@ async function main() {
       fail(`history did not show a successful update:\n${history}`);
     }
 
+    log('dispatch');
+    const dispatched = await api(token, 'POST', '/api/v1/stacks/compat/flare-compat/prod/dispatch', {
+      command: 'update',
+    });
+    check(dispatched.status === 200, `dispatch failed: ${dispatched.status} ${dispatched.text}`);
+    check(githubRequests.length === 1, `expected 1 GitHub request, got ${githubRequests.length}`);
+    const firstDispatch = JSON.parse(githubRequests[0].body);
+    check(
+      githubRequests[0].url === '/repos/compat/infra/actions/workflows/pulumi.yml/dispatches',
+      `unexpected GitHub path: ${githubRequests[0].url}`,
+    );
+    check(
+      firstDispatch.inputs.org === 'compat' &&
+        firstDispatch.inputs.project === 'flare-compat' &&
+        firstDispatch.inputs.stack === 'prod' &&
+        firstDispatch.inputs.command === 'update',
+      `unexpected dispatch inputs: ${githubRequests[0].body}`,
+    );
+
+    log('drift scan');
+    const automation = await api(
+      token,
+      'PATCH',
+      '/api/v1/stacks/compat/flare-compat/prod/automation',
+      { driftEnabled: true },
+    );
+    check(automation.status === 200, `automation update failed: ${automation.text}`);
+
+    const scan = await api(token, 'POST', '/api/v1/drift/scan');
+    check(scan.status === 200 && scan.json.dispatched === 1, `scan failed: ${scan.text}`);
+    check(githubRequests.length === 2, `expected 2 GitHub requests, got ${githubRequests.length}`);
+    check(
+      JSON.parse(githubRequests[1].body).inputs.command === 'preview',
+      'drift scan did not dispatch a preview',
+    );
+
+    const rescan = await api(token, 'POST', '/api/v1/drift/scan');
+    check(
+      rescan.status === 200 && rescan.json.dispatched === 0 && rescan.json.skipped === 1,
+      `expected the recent dispatch to be skipped: ${rescan.text}`,
+    );
+
+    const drift = await api(token, 'POST', '/api/v1/stacks/compat/flare-compat/prod/drift', {
+      status: 'clean',
+      summary: 'compat run',
+    });
+    check(drift.status === 200, `drift report failed: ${drift.text}`);
+    const after = await api(token, 'GET', '/api/v1/stacks/compat/flare-compat/prod/automation');
+    check(
+      after.status === 200 &&
+        after.json.automation.driftStatus === 'clean' &&
+        after.json.automation.driftEnabled === true,
+      `automation state wrong: ${after.text}`,
+    );
+
+    log('read models');
+    const overview = await api(token, 'GET', '/api/v1/overview');
+    check(overview.status === 200 && overview.json.stacks === 1, `overview wrong: ${overview.text}`);
+
     log('destroy');
     pulumi(['destroy', '--yes']);
 
@@ -192,6 +302,7 @@ async function main() {
     fail(`${error.message}\n--- worker log (tail) ---\n${serverLog.slice(-4000)}`);
   } finally {
     server.kill('SIGTERM');
+    githubStub.close();
   }
 }
 
