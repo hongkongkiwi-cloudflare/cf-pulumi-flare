@@ -30,6 +30,8 @@ Requirements: Node 22.22+, pnpm 11, the Pulumi CLI, and Wrangler (installed as a
 dependency).
 
 ```sh
+git clone https://github.com/hongkongkiwi-cloudflare/cf-pulumi-flare.git
+cd cf-pulumi-flare
 pnpm install
 cp packages/api/.dev.vars.example packages/api/.dev.vars
 # fill BOOTSTRAP_TOKEN and a base64 32-byte ENCRYPTION_MASTER_KEY
@@ -41,7 +43,7 @@ pnpm dev                  # http://127.0.0.1:8787
 curl -X POST http://127.0.0.1:8787/api/setup \
   -H "Authorization: Bearer $BOOTSTRAP_TOKEN" \
   -H 'content-type: application/json' \
-  -d '{"org":"acme","login":"andy"}'
+  -d '{"org":"acme","login":"admin"}'
 # returns a flare_<id>.<secret> token
 ```
 
