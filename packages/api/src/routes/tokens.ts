@@ -3,7 +3,8 @@ import type { AppEnv } from '../env';
 import { authenticate, createAccessToken, sha256Hex } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { readJson } from '../lib/http';
-import { nowIso, randomToken, tokenId } from '../lib/ids';import { audit } from '../store';
+import { nowIso, randomToken, tokenId } from '../lib/ids';
+import { audit } from '../store';
 
 export const tokens = new Hono<AppEnv>();
 
