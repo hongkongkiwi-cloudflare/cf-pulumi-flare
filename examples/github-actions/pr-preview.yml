@@ -1,0 +1,57 @@
+name: pulumi-preview
+
+on:
+  pull_request:
+    paths:
+      - "**.ts"
+      - "**.yaml"
+      - "**.yml"
+      - "**.json"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pulumi-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    env:
+      PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+      PULUMI_BACKEND_URL: ${{ secrets.PULUMI_BACKEND_URL }}
+      PULUMI_SKIP_UPDATE_CHECK: "true"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Pulumi
+        run: |
+          curl -fsSL https://get.pulumi.com | sh
+          echo "$HOME/.pulumi/bin" >> "$GITHUB_PATH"
+
+      - name: Preview
+        shell: bash
+        run: |
+          set +e
+          pulumi login "$PULUMI_BACKEND_URL"
+          pulumi stack select prod
+          pulumi preview --diff --color=never > preview.txt 2>&1
+          code=$?
+          set -e
+          {
+            echo "### Pulumi preview"
+            echo ""
+            echo '```'
+            head -c 60000 preview.txt
+            echo '```'
+            if [ "$code" -ne 0 ]; then
+              echo ""
+              echo "_Preview exited with status $code._"
+            fi
+          } > comment.md
+          gh pr comment "$PR_NUMBER" --body-file comment.md
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

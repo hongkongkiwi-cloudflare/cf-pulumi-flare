@@ -1,0 +1,79 @@
+name: pulumi
+
+on:
+  workflow_dispatch:
+    inputs:
+      org:
+        description: Organization
+        required: true
+        type: string
+      project:
+        description: Project
+        required: true
+        type: string
+      stack:
+        description: Stack
+        required: true
+        type: string
+      command:
+        description: Operation
+        required: true
+        type: choice
+        default: update
+        options: [update, preview, refresh, destroy]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pulumi-${{ inputs.org }}-${{ inputs.project }}-${{ inputs.stack }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+      PULUMI_BACKEND_URL: ${{ secrets.PULUMI_BACKEND_URL }}
+      PULUMI_SKIP_UPDATE_CHECK: "true"
+      ORG: ${{ inputs.org }}
+      PROJECT: ${{ inputs.project }}
+      STACK: ${{ inputs.stack }}
+      COMMAND: ${{ inputs.command }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Pulumi
+        run: |
+          curl -fsSL https://get.pulumi.com | sh
+          echo "$HOME/.pulumi/bin" >> "$GITHUB_PATH"
+
+      - name: Run ${{ inputs.command }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pulumi login "$PULUMI_BACKEND_URL"
+          pulumi stack select "$ORG/$PROJECT/$STACK"
+
+          case "$COMMAND" in
+            update)  pulumi up --yes ;;
+            refresh) pulumi refresh --yes ;;
+            destroy) pulumi destroy --yes ;;
+            preview)
+              set +e
+              pulumi preview --expect-no-changes --diff --color=never > preview.txt 2>&1
+              code=$?
+              set -e
+              status=clean
+              if [ "$code" -ne 0 ]; then status=drift; fi
+              summary=$(head -c 1500 preview.txt)
+              jq -n --arg status "$status" --arg summary "$summary" \
+                '{status:$status, summary:$summary}' > drift.json
+              curl -fsS -X POST \
+                "$PULUMI_BACKEND_URL/api/v1/stacks/$ORG/$PROJECT/$STACK/drift" \
+                -H "Authorization: token $PULUMI_ACCESS_TOKEN" \
+                -H 'content-type: application/json' \
+                --data @drift.json > /dev/null
+              cat preview.txt
+              ;;
+          esac

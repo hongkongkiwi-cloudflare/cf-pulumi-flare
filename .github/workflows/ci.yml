@@ -25,9 +25,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      - run: pnpm --filter @flare/api test
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run --filter @flare/api test
 
   compat:
     runs-on: ubuntu-latest

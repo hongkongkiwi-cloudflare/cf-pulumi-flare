@@ -14,6 +14,7 @@ state, checks actually run, and anything untested.
 | ------------------------------- | --------------------------------------------------------- |
 | `pnpm install`                  | Install all workspaces                                    |
 | `pnpm dev`                      | Worker on `:8787` with local D1/R2                        |
+| `pnpm --filter @flare/console dev` | Console on `:8788`                                     |
 | `pnpm db:migrate:local`         | Apply migrations to local D1                              |
 | `pnpm --filter @flare/api test` | Unit tests                                                |
 | `pnpm typecheck`                | Strict TypeScript                                         |
@@ -24,13 +25,16 @@ state, checks actually run, and anything untested.
 
 - `packages/api/src/index.ts` — Hono app and error mapping.
 - `packages/api/src/routes/` — `meta` (capabilities, health, setup), `user`,
-  `stacks`, `updates`, `crypto`.
+  `stacks`, `updates`, `crypto`, `insights` (`/api/v1` reads), `automation`
+  (dispatch, drift, `/api/v1`).
 - `packages/api/src/lib/` — auth, envelope crypto, R2 objects, gzip-aware body
-  parsing, ids.
+  parsing, ids, GitHub dispatch.
 - `packages/api/src/store.ts` — D1 row types and wire mapping.
 - `packages/api/migrations/` — ordered SQL, applied locally and remotely.
 - `packages/api/test/` — Vitest unit tests.
+- `apps/console/` — read-only operator UI (Hono server-rendered HTML, Basic auth).
 - `scripts/compat/run.mjs` — end-to-end CLI harness.
+- `examples/github-actions/` — update and PR-preview workflows.
 
 ## Invariants
 

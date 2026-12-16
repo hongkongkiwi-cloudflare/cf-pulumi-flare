@@ -6,6 +6,14 @@ export interface Env {
   API_VERSION?: string;
   /** Set to "0" to stop advertising the combined begin-update endpoint. */
   ENABLE_BEGIN_UPDATE?: string;
+  /** GitHub token used for workflow_dispatch (deploy and drift). */
+  GITHUB_TOKEN?: string;
+  /** Default repository for dispatches, owner/name. */
+  GITHUB_REPO?: string;
+  /** Default workflow file, e.g. pulumi.yml. */
+  GITHUB_WORKFLOW?: string;
+  /** Branch the workflow runs from. */
+  GITHUB_REF?: string;
 }
 
 export interface Principal {

@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cf-pulumi-flare-console",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "FLARE_API_URL": "http://127.0.0.1:8787",
+    "CONSOLE_USER": "admin"
+  }
+}

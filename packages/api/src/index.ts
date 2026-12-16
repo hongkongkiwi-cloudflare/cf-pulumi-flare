@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { AppEnv } from './env';
+import type { AppEnv, Env } from './env';
 import { ApiError, errorBody } from './lib/errors';
+import { automation, scanForDrift } from './routes/automation';
 import { cryptoRoutes } from './routes/crypto';
+import { insights } from './routes/insights';
 import { meta } from './routes/meta';
 import { stacks } from './routes/stacks';
 import { updates } from './routes/updates';
@@ -30,6 +32,8 @@ app.get('/', (c) =>
 app.route('/', meta);
 app.route('/', user);
 app.route('/', stacks);
+app.route('/', insights);
+app.route('/', automation);
 app.route('/', cryptoRoutes);
 app.route('/', updates);
 
@@ -43,4 +47,9 @@ app.onError((error, c) => {
   return c.json(errorBody(500, 'internal server error'), 500);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled(_controller, env, ctx) {
+    ctx.waitUntil(scanForDrift(env, 'cron'));
+  },
+} satisfies ExportedHandler<Env>;

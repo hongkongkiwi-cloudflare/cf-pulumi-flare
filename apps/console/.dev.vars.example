@@ -1,0 +1,13 @@
+# Copy to .dev.vars for local development. Never commit real values.
+
+# Required. The console refuses to serve without it.
+CONSOLE_PASSWORD=
+
+# Optional login name for Basic auth. Defaults to admin.
+CONSOLE_USER=admin
+
+# Required. Use a read-only token from POST /api/setup.
+FLARE_TOKEN=
+
+# API Worker origin. Defaults to the var in wrangler.jsonc.
+FLARE_API_URL=http://127.0.0.1:8787

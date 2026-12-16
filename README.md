@@ -20,9 +20,17 @@ Status: early. The CLI compatibility path is proven end to end against
 | `pulumi stack output` / `export` / `import` | Checkpoints in R2                                                |
 | `pulumi stack history`                      | Update history from D1                                           |
 
-Not implemented: deployments (Pulumi Deployments), ESC / `pulumi env`, the
-package registry, policy packs, delta checkpoints, journaling, and drift
-schedules. Those endpoints return 404 or an explicit "unsupported" error.
+Each stack also gets:
+
+- **Console** — a read-only operator UI (stacks, updates, resources, events, audit, drift).
+- **Dispatch** — `POST /api/v1/.../dispatch` triggers a GitHub Actions workflow for
+  `update`, `preview`, `refresh`, or `destroy`.
+- **Drift** — cron-dispatched previews, reported back by the workflow and shown per stack.
+
+Not implemented: ESC / `pulumi env`, the package registry, policy packs, delta
+checkpoints, journaling, a built-in deployment runner, and approval gates. Those
+endpoints return 404 or an explicit "unsupported" error. Deployments and PR
+previews are covered by GitHub Actions templates instead.
 
 ## Local development
 
@@ -64,6 +72,31 @@ state directory, and drives the real CLI through login, stack lifecycle, updates
 secrets, export/import and destroy. Run it after touching routing, auth, or
 checkpoint handling.
 
+## Console
+
+The console is a separate Worker that only calls the read-only `/api/v1` routes.
+
+```sh
+cd apps/console
+printf 'CONSOLE_PASSWORD=%s\nFLARE_TOKEN=%s\nFLARE_API_URL=http://127.0.0.1:8787\n' \
+  "$(openssl rand -base64 24)" "flare_..." > .dev.vars
+pnpm dev        # http://127.0.0.1:8788, HTTP Basic auth
+```
+
+`FLARE_TOKEN` should be a **read-only** token (`role: read` at setup time). Create
+one with:
+
+```sh
+curl -X POST "$FLARE/api/setup" -H "Authorization: Bearer $BOOTSTRAP_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"org":"acme","login":"console","role":"read","tokenName":"console"}'
+```
+
+Deploy with `pnpm --filter @flare/console exec wrangler deploy`, then set
+`CONSOLE_PASSWORD` and `FLARE_TOKEN` as Worker secrets and `FLARE_API_URL` as a
+var. The console fails closed when `CONSOLE_PASSWORD` is unset. Put Cloudflare
+Access in front for SSO; Basic auth is the fallback for self-hosters without it.
+
 ## Deploy
 
 ```sh
@@ -98,6 +131,7 @@ D1, not in the repository.
 
 - [Architecture](docs/architecture.md)
 - [Protocol notes](docs/protocol.md) — the CLI behaviours that shaped the endpoints
+- [Automation](docs/automation.md) — dispatch, drift cron, PR previews
 
 ## License
 

@@ -9,6 +9,9 @@
   "vars": {
     "API_VERSION": "0.1.0"
   },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
   "d1_databases": [
     {
       "binding": "DB",
