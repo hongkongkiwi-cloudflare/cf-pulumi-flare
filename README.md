@@ -187,6 +187,7 @@ reports the expected count; afterwards old ciphertexts no longer decrypt.
 - [Architecture](docs/architecture.md)
 - [Protocol notes](docs/protocol.md) — the CLI behaviours that shaped the endpoints
 - [Automation](docs/automation.md) — dispatch, drift cron, PR previews
+- [Operations](docs/operations.md) — backup, restore, recovery, rotation
 
 ## License
 
