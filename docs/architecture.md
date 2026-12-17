@@ -58,6 +58,9 @@ the same token to avoid racing in-flight requests.
 | `updates`        | Kind, status, result, version, dry-run, counters, staging key |
 | `update_leases`  | One open lease per stack                                      |
 | `stack_keys`     | Wrapped per-stack data key                                    |
+| `webhooks`       | Org-scoped webhook endpoints, event filters, signing secrets  |
+| `webhook_deliveries` | Pending webhook retries: payload, attempts, next attempt time |
+| `cleanup_state`  | Saved cursor for the incremental orphan scan                  |
 | `audit`          | Stack and update events                                       |
 
 ## R2 layout
@@ -79,13 +82,24 @@ random 32-byte DEK, wrapped with AES-256-GCM under `ENCRYPTION_MASTER_KEY` using
 the stack id as additional authenticated data. Ciphertexts are
 `0x01 || iv(12) || AES-GCM(plaintext)` and are opaque to the CLI.
 
-Rotating the master key requires rewrapping every `stack_keys` row; there is no
-in-place rotation yet.
+Rotating the master key rewraps every `stack_keys` row. Reads also rewrap a key
+lazily when it is opened with the previous master key.
+
+## Webhooks and cleanup
+
+Admin-managed webhook rows match events by org, project, and stack scope.
+Deliveries are queued in `webhook_deliveries` before an asynchronous send so a
+failed attempt can be retried by cleanup with exponential backoff. Cleanup runs
+daily and from `POST /api/v1/admin/cleanup`: it closes expired leases, removes
+old audit rows and retained stack versions while keeping the head version,
+retries due webhooks, and scans R2 `versions/v1/` objects incrementally using a
+cursor saved in `cleanup_state`.
 
 ## Limits
 
-- Worker request bodies are capped at 90 MiB, so very large stacks need delta
-  checkpoints (not implemented) or a raised limit on Enterprise.
+- Worker request bodies are capped by `MAX_CHECKPOINT_BYTES` (default 90 MiB,
+  clamped to 1-100 MiB), so very large stacks need delta checkpoints (not
+  implemented) or a higher Cloudflare plan limit.
 - D1 is the metadata bottleneck; shard by organization when update volume grows.
 - No background executor means no `pulumi up` on the server: deployments will
   dispatch GitHub Actions rather than run the engine.

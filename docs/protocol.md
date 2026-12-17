@@ -79,7 +79,17 @@ batch-encrypt bodies (`content-encoding: gzip`).
   `awaiting`.
 - Capability name for the combined endpoint: `begin-update`.
 
+## Webhooks and cleanup
+
+Admin-managed webhooks receive asynchronous JSON events for stack, update,
+dispatch, and drift actions. Failed deliveries are queued in D1 and retried by
+cleanup with exponential backoff, keeping the delivery ID and body while signing
+with a fresh timestamp. Cleanup also expires leases, prunes old audit rows and
+retained stack versions, and scans R2 version objects incrementally.
+
 ## Verification
 
-`pnpm compat` exercises this surface with a real CLI. When a CLI version changes a
-shape, add a note here and a step to the harness.
+`pnpm compat` exercises this surface with a real CLI, including signed webhook
+delivery, retry after a simulated failure, cleanup with version retention, and
+the automation endpoints. When a CLI version changes a shape, add a note here and
+a step to the harness.

@@ -5,7 +5,12 @@ import { badRequest } from './errors';
 const encoder = new TextEncoder();
 
 function b64ToBytes(value: string): Uint8Array {
-  const binary = atob(value.trim());
+  let binary: string;
+  try {
+    binary = atob(value.trim());
+  } catch {
+    throw badRequest('invalid base64 value');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
@@ -78,6 +83,9 @@ export async function unwrapKey(
 ): Promise<Uint8Array> {
   const key = await importAesKey(master, ['decrypt']);
   const bytes = b64ToBytes(wrapped);
+  if (bytes.byteLength < 12 + 16) {
+    throw badRequest('invalid wrapped key format');
+  }
   const iv = bytes.slice(0, 12);
   const payload = bytes.slice(12);
   try {

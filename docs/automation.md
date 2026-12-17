@@ -49,7 +49,8 @@ curl -X PATCH "$FLARE/api/v1/stacks/acme/app/prod/automation" \
 
 With `driftEnabled`, the Worker's cron (every 15 minutes) dispatches a `preview`
 run for stacks that have no open lease and no dispatch in the last ten minutes,
-oldest-checked first, at most 20 per tick. Trigger a scan manually:
+oldest-checked first, at most 20 per tick. A separate daily cron at 03:07 UTC
+runs cleanup. Trigger a scan manually:
 
 ```sh
 curl -X POST "$FLARE/api/v1/drift/scan" -H "Authorization: token $FLARE_TOKEN"
@@ -62,8 +63,9 @@ The workflow runs `pulumi preview --expect-no-changes`, then reports:
 ```
 
 to `POST /api/v1/stacks/{org}/{project}/{stack}/drift`. The console shows the
-last status per stack. Drift is only as good as the workflow's exit-code
-interpretation; `--expect-no-changes` fails on any diff.
+last status per stack. Drift reports and dispatches also emit webhook events.
+Drift is only as good as the workflow's exit-code interpretation;
+`--expect-no-changes` fails on any diff.
 
 ## Pull request previews
 

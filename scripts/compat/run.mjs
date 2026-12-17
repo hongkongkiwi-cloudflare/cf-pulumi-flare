@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // End-to-end compatibility check: real pulumi CLI against a local Worker.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join, resolve } from 'node:path';
@@ -91,6 +92,69 @@ function check(condition, message) {
   }
 }
 
+async function waitFor(check, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value) {
+      return value;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+  }
+  throw new Error('timed out waiting for expected result');
+}
+
+function startWebhookReceiver() {
+  const received = [];
+  const receiver = { received, failRemaining: 0 };
+  const server = http.createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk) => {
+      raw += chunk;
+    });
+    request.on('end', () => {
+      let body = null;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        body = null;
+      }
+      if (receiver.failRemaining > 0) {
+        receiver.failRemaining -= 1;
+        received.push({ headers: request.headers, raw, body, status: 500 });
+        response.writeHead(500);
+        response.end('simulated failure');
+        return;
+      }
+      received.push({ headers: request.headers, raw, body, status: 204 });
+      response.writeHead(204);
+      response.end();
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      receiver.server = server;
+      receiver.port = server.address().port;
+      resolve(receiver);
+    });
+  });
+}
+
+function verifyWebhookSignature(delivery, secret) {
+  const timestamp = delivery.headers['x-flare-timestamp'];
+  const signature = delivery.headers['x-flare-signature'];
+  if (!timestamp || !signature) {
+    fail(`webhook delivery is missing signature headers: ${JSON.stringify(delivery.headers)}`);
+  }
+  const expected = `sha256=${createHmac('sha256', secret)
+    .update(`${timestamp}.${delivery.raw}`)
+    .digest('hex')}`;
+  if (signature !== expected) {
+    fail(`webhook signature mismatch: expected ${expected}, got ${signature}`);
+  }
+}
+
 async function main() {
   ensureDevVars();
   rmSync(tmp, { recursive: true, force: true });
@@ -153,6 +217,14 @@ async function main() {
       'GITHUB_REPO:compat/infra',
       '--var',
       'GITHUB_WORKFLOW:pulumi.yml',
+      '--var',
+      'WEBHOOK_RETRY_BASE_SECONDS:0',
+      '--var',
+      'ORPHAN_GRACE_SECONDS:0',
+      '--var',
+      'VERSION_RETENTION_MAX_VERSIONS:1',
+      '--var',
+      'CLEANUP_MAX_OBJECTS:2',
     ],
     { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
   );
@@ -166,6 +238,8 @@ async function main() {
   };
   server.stdout.on('data', collect);
   server.stderr.on('data', collect);
+
+  const webhookReceiver = await startWebhookReceiver();
 
   try {
     await waitForHealth();
@@ -186,6 +260,31 @@ async function main() {
     }
     const { token } = await setup.json();
 
+    log('webhook setup');
+    const webhookResponse = await api(token, 'POST', '/api/v1/webhooks', {
+      name: 'compat-webhook',
+      url: `http://127.0.0.1:${webhookReceiver.port}/hook`,
+      project: 'flare-compat',
+      stack: 'prod',
+      events: ['stack.create', 'update.complete', 'drift.report'],
+    });
+    check(
+      webhookResponse.status === 201,
+      `webhook create failed: ${webhookResponse.status} ${webhookResponse.text}`,
+    );
+    const webhookSecret = webhookResponse.json.secret;
+    const webhookId = webhookResponse.json.id;
+
+    const testWebhook = await api(token, 'POST', `/api/v1/webhooks/${webhookId}/test`);
+    check(
+      testWebhook.status === 200 && testWebhook.json.ok === true,
+      `webhook test failed: ${testWebhook.text}`,
+    );
+    const testDelivery = await waitFor(() =>
+      webhookReceiver.received.find((entry) => entry.body?.event === 'webhook.test'),
+    );
+    verifyWebhookSignature(testDelivery, webhookSecret);
+
     const env = {
       PULUMI_HOME: pulumiHome,
       PULUMI_ACCESS_TOKEN: token,
@@ -203,6 +302,14 @@ async function main() {
 
     log('stack init');
     pulumi(['stack', 'init', 'compat/flare-compat/prod']);
+    const stackCreated = await waitFor(() =>
+      webhookReceiver.received.find((entry) => entry.body?.event === 'stack.create'),
+    );
+    verifyWebhookSignature(stackCreated, webhookSecret);
+    check(
+      stackCreated.body.project === 'flare-compat' && stackCreated.body.stack === 'prod',
+      `stack.create webhook has the wrong target: ${JSON.stringify(stackCreated.body)}`,
+    );
 
     log('up');
     const up = pulumi(['up', '--yes']);
@@ -233,9 +340,14 @@ async function main() {
     }
 
     log('dispatch');
-    const dispatched = await api(token, 'POST', '/api/v1/stacks/compat/flare-compat/prod/dispatch', {
-      command: 'update',
-    });
+    const dispatched = await api(
+      token,
+      'POST',
+      '/api/v1/stacks/compat/flare-compat/prod/dispatch',
+      {
+        command: 'update',
+      },
+    );
     check(dispatched.status === 200, `dispatch failed: ${dispatched.status} ${dispatched.text}`);
     check(githubRequests.length === 1, `expected 1 GitHub request, got ${githubRequests.length}`);
     const firstDispatch = JSON.parse(githubRequests[0].body);
@@ -274,11 +386,46 @@ async function main() {
       `expected the recent dispatch to be skipped: ${rescan.text}`,
     );
 
+    webhookReceiver.failRemaining = 1;
     const drift = await api(token, 'POST', '/api/v1/stacks/compat/flare-compat/prod/drift', {
       status: 'clean',
       summary: 'compat run',
     });
     check(drift.status === 200, `drift report failed: ${drift.text}`);
+    await waitFor(() =>
+      webhookReceiver.received.find(
+        (entry) => entry.body?.event === 'drift.report' && entry.status === 500,
+      ),
+    );
+
+    log('cleanup and webhook retry');
+    const cleanup = await api(token, 'POST', '/api/v1/admin/cleanup');
+    check(
+      cleanup.status === 200 &&
+        cleanup.json.retriedWebhooks >= 1 &&
+        cleanup.json.expiredVersions >= 1 &&
+        typeof cleanup.json.orphanScanComplete === 'boolean',
+      `cleanup report wrong: ${cleanup.text}`,
+    );
+    const retriedDelivery = await waitFor(() =>
+      webhookReceiver.received.find(
+        (entry) => entry.body?.event === 'drift.report' && entry.status === 204,
+      ),
+    );
+    verifyWebhookSignature(retriedDelivery, webhookSecret);
+    check(
+      retriedDelivery.body.id ===
+        webhookReceiver.received.find(
+          (entry) => entry.body?.event === 'drift.report' && entry.status === 500,
+        ).body.id,
+      'webhook retry should reuse the delivery id',
+    );
+    const webhookList = await api(token, 'GET', '/api/v1/webhooks');
+    check(
+      webhookList.status === 200 && webhookList.json.webhooks[0].pendingDeliveries === 0,
+      `webhook queue should be empty after retry: ${webhookList.text}`,
+    );
+
     const after = await api(token, 'GET', '/api/v1/stacks/compat/flare-compat/prod/automation');
     check(
       after.status === 200 &&
@@ -289,7 +436,10 @@ async function main() {
 
     log('read models');
     const overview = await api(token, 'GET', '/api/v1/overview');
-    check(overview.status === 200 && overview.json.stacks === 1, `overview wrong: ${overview.text}`);
+    check(
+      overview.status === 200 && overview.json.stacks === 1,
+      `overview wrong: ${overview.text}`,
+    );
 
     log('destroy');
     pulumi(['destroy', '--yes']);
@@ -303,6 +453,7 @@ async function main() {
   } finally {
     server.kill('SIGTERM');
     githubStub.close();
+    webhookReceiver.server.close();
   }
 }
 

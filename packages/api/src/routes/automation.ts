@@ -11,6 +11,7 @@ import {
 } from '../lib/github';
 import { readJson } from '../lib/http';
 import { newId, nowIso } from '../lib/ids';
+import { dispatchEvent } from '../lib/webhooks';
 import { audit, findStack, type StackRow } from '../store';
 
 export const automation = new Hono<AppEnv>();
@@ -220,6 +221,15 @@ automation.post('/api/v1/stacks/:org/:project/:stack/dispatch', async (c) => {
       workflow: target.workflow,
     },
   );
+  await dispatchEvent(c, {
+    event: 'dispatch',
+    org: row.org,
+    project: row.project,
+    stack: row.stack,
+    actor: principal.login,
+    tokenId: principal.tokenId,
+    data: { command: body.command, repo: target.repo, workflow: target.workflow },
+  });
 
   return c.json({ dispatched: true, command: body.command, target });
 });
@@ -264,6 +274,15 @@ automation.post('/api/v1/stacks/:org/:project/:stack/drift', async (c) => {
       summary,
     },
   );
+  await dispatchEvent(c, {
+    event: 'drift.report',
+    org,
+    project: row.project,
+    stack: row.stack,
+    actor: principal.login,
+    tokenId: principal.tokenId,
+    data: { status: body.status, summary },
+  });
 
   return c.json({ recorded: true });
 });

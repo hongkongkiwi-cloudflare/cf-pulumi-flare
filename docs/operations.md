@@ -32,6 +32,7 @@ Keep these secrets in the same backup set (password manager, not git):
   ciphertexts are unrecoverable, even with a complete D1/R2 backup.
 - `BOOTSTRAP_TOKEN` — optional; rotate it before re-bootstrapping.
 - `GITHUB_TOKEN` — only if you use dispatch and drift.
+- Webhook signing secrets live in D1 and are covered by the D1 export.
 
 ## Restore
 
@@ -75,7 +76,12 @@ Keep these secrets in the same backup set (password manager, not git):
   lets two updates race.
 - **Orphaned staging objects.** Failed or interrupted updates leave
   `staging/v1/<update>.json`. They are inert; any R2 lifecycle rule you add
-  under that prefix is safe.
+  under that prefix is safe. Cleanup scans `versions/v1/` for unreferenced
+  checkpoint objects and removes them after `ORPHAN_GRACE_SECONDS`.
+- **Old versions and audit rows.** Cleanup runs daily at 03:07 UTC. Set
+  `AUDIT_RETENTION_DAYS`, `VERSION_RETENTION_DAYS`, or
+  `VERSION_RETENTION_MAX_VERSIONS` before relying on retention; all disabled
+  retention keeps data. Run `POST /api/v1/admin/cleanup` to apply it now.
 
 ## Master key rotation
 

@@ -8,12 +8,14 @@ import {
   deleteObject,
   emptyDeployment,
   eventsKey,
+  eventsPrefix,
   putDeployment,
   putJson,
   readDeployment,
   stagingKey,
   versionKey,
 } from '../lib/objects';
+import { dispatchEvent } from '../lib/webhooks';
 import {
   audit,
   findStack,
@@ -232,8 +234,13 @@ updates.post('/api/stacks/:org/:project/:stack/import', async (c) => {
     throw badRequest('import payload has no deployment');
   }
 
+  await closeExpiredLeases(c.env.DB, row.id);
+  if (await openLease(c.env.DB, row.id)) {
+    throw conflict('an update is in progress for this stack');
+  }
+
   const version = row.version + 1;
-  const key = versionKey(ref.org, ref.project, ref.stack, version);
+  const key = versionKey(row.org, row.project, row.stack, version);
   const bytes = new TextEncoder().encode(JSON.stringify(deployment));
   const stored = await putDeployment(c.env.BUCKET, key, bytes);
   const now = nowIso();
@@ -258,14 +265,23 @@ updates.post('/api/stacks/:org/:project/:stack/import', async (c) => {
 
   await audit(
     c.env.DB,
-    ref.org,
+    row.org,
     principal.login,
     'stack.import',
-    `${ref.org}/${ref.project}/${ref.stack}`,
+    `${row.org}/${row.project}/${row.stack}`,
     {
       version,
     },
   );
+  await dispatchEvent(c, {
+    event: 'stack.import',
+    org: row.org,
+    project: row.project,
+    stack: row.stack,
+    actor: principal.login,
+    tokenId: principal.tokenId,
+    data: { updateId, version },
+  });
 
   return c.json({ updateId });
 });
@@ -419,14 +435,11 @@ async function storeEvents(c: Context<AppEnv>, update: UpdateRowDb, body: unknow
   if (!stack) {
     throw notFound('stack not found');
   }
-  const seq = Date.now();
-  const key = eventsKey(stack.org, stack.project, stack.stack, update.id, seq);
+  const suffix = `${Date.now()}-${newId()}`;
+  const key = eventsKey(stack.org, stack.project, stack.stack, update.id, suffix);
   await putJson(c.env.BUCKET, key, body);
   if (!update.events_key) {
-    const prefix = eventsKey(stack.org, stack.project, stack.stack, update.id, seq).replace(
-      /[^/]+\.json$/,
-      '',
-    );
+    const prefix = eventsPrefix(stack.org, stack.project, stack.stack, update.id);
     await c.env.DB.prepare('UPDATE updates SET events_key = ? WHERE id = ?')
       .bind(prefix, update.id)
       .run();
@@ -482,7 +495,7 @@ updates.post('/api/stacks/:org/:project/:stack/:kind/:id/complete', async (c) =>
   );
   const status = normalizeStatus(body.status);
   const succeeded = status === 'succeeded' || status === 'awaiting';
-  const mustPersist = succeeded && kind !== 'preview' && update.dry_run === 0;
+  const mustPersist = succeeded && update.kind !== 'preview' && update.dry_run === 0;
 
   const stack = await c.env.DB.prepare('SELECT * FROM stacks WHERE id = ?')
     .bind(update.stack_id)
@@ -527,7 +540,11 @@ updates.post('/api/stacks/:org/:project/:stack/:kind/:id/complete', async (c) =>
         update.id,
       ),
     ]);
-    await deleteObject(c.env.BUCKET, staging);
+    try {
+      await deleteObject(c.env.BUCKET, staging);
+    } catch (error) {
+      console.warn('failed to delete checkpoint staging object', error);
+    }
   } else {
     await c.env.DB.batch([
       c.env.DB.prepare(
@@ -541,9 +558,17 @@ updates.post('/api/stacks/:org/:project/:stack/:kind/:id/complete', async (c) =>
   }
 
   await audit(c.env.DB, stack.org, update.actor ?? 'unknown', 'update.complete', update.id, {
-    kind,
+    kind: update.kind,
     status,
     version,
+  });
+  await dispatchEvent(c, {
+    event: 'update.complete',
+    org: stack.org,
+    project: stack.project,
+    stack: stack.stack,
+    actor: update.actor ?? 'unknown',
+    data: { updateId: update.id, kind: update.kind, status, result, version },
   });
 
   return c.json({});
@@ -621,21 +646,25 @@ updates.post('/api/stacks/:org/:project/:stack/:kind/:id', async (c) => {
     throw conflict('an update is already in progress for this stack');
   }
 
-  const version = row.version + 1;
+  const version = update.dry_run === 1 ? row.version : row.version + 1;
   const token = randomToken(32);
   const tokenHash = await sha256Hex(token);
   const now = nowIso();
   const expiresAt = new Date(Date.now() + LEASE_MS).toISOString();
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE updates SET status = 'running', version = ?, started_at = ? WHERE id = ?`,
-    ).bind(version, now, updateId),
-    c.env.DB.prepare(
-      `INSERT INTO update_leases (update_id, stack_id, token_hash, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).bind(updateId, row.id, tokenHash, expiresAt, now),
-  ]);
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE updates SET status = 'running', version = ?, started_at = ? WHERE id = ?`,
+      ).bind(version, now, updateId),
+      c.env.DB.prepare(
+        `INSERT INTO update_leases (update_id, stack_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).bind(updateId, row.id, tokenHash, expiresAt, now),
+    ]);
+  } catch {
+    throw conflict('an update is already in progress for this stack');
+  }
 
   const response: StartUpdateResponse = {
     version,

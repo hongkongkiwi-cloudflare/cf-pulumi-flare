@@ -26,7 +26,7 @@ export function timingSafeEqual(a: string, b: string): boolean {
 }
 
 export function parseAccessToken(raw: string): { id: string; secret: string } | null {
-  if (!raw.startsWith(TOKEN_PREFIX)) {
+  if (raw.length === 0 || raw.length > 512 || /\s/.test(raw) || !raw.startsWith(TOKEN_PREFIX)) {
     return null;
   }
   const body = raw.slice(TOKEN_PREFIX.length);
@@ -34,7 +34,12 @@ export function parseAccessToken(raw: string): { id: string; secret: string } | 
   if (dot <= 0 || dot === body.length - 1) {
     return null;
   }
-  return { id: body.slice(0, dot), secret: body.slice(dot + 1) };
+  const id = body.slice(0, dot);
+  const secret = body.slice(dot + 1);
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || secret.includes('.')) {
+    return null;
+  }
+  return { id, secret };
 }
 
 export function createAccessToken(id: string, secret: string): string {
@@ -77,20 +82,29 @@ export async function authenticate(c: Context<AppEnv>): Promise<Principal> {
     throw unauthorized('invalid access token');
   }
 
+  if (row.role !== 'read' && row.role !== 'write' && row.role !== 'admin') {
+    throw unauthorized('invalid token role');
+  }
   const principal: Principal = {
     tokenId: row.id,
     login: row.login,
     org: row.org,
-    role: (row.role as Principal['role']) ?? 'read',
+    role: row.role,
     tokenName: row.name,
   };
 
   c.set('principal', principal);
 
+  // Best-effort usage tracking, limited to one write per token per 5 minutes.
+  const now = new Date().toISOString();
+  const cutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   try {
     c.executionCtx.waitUntil(
-      c.env.DB.prepare('UPDATE tokens SET last_used_at = ? WHERE id = ?')
-        .bind(new Date().toISOString(), row.id)
+      c.env.DB.prepare(
+        `UPDATE tokens SET last_used_at = ?
+          WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`,
+      )
+        .bind(now, row.id, cutoff)
         .run(),
     );
   } catch {
@@ -146,6 +160,18 @@ export async function authenticateUpdate(
 
   if (!update) {
     throw unauthorized('unknown update');
+  }
+
+  const org = c.req.param('org');
+  const project = c.req.param('project');
+  const stack = c.req.param('stack');
+  if (org && project && stack) {
+    const target = await c.env.DB.prepare('SELECT org, project, stack FROM stacks WHERE id = ?')
+      .bind(update.stack_id)
+      .first<{ org: string; project: string; stack: string }>();
+    if (!target || target.org !== org || target.project !== project || target.stack !== stack) {
+      throw unauthorized('update does not belong to this stack');
+    }
   }
 
   const lease = await c.env.DB.prepare(

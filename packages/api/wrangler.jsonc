@@ -7,10 +7,18 @@
     "enabled": true
   },
   "vars": {
-    "API_VERSION": "0.1.0"
+    "API_VERSION": "0.2.0",
+    "MAX_CHECKPOINT_BYTES": "94371840",
+    "AUDIT_RETENTION_DAYS": "90",
+    "VERSION_RETENTION_DAYS": "0",
+    "VERSION_RETENTION_MAX_VERSIONS": "0",
+    "ORPHAN_GRACE_SECONDS": "3600",
+    "CLEANUP_MAX_OBJECTS": "10000",
+    "WEBHOOK_MAX_ATTEMPTS": "5",
+    "WEBHOOK_RETRY_BASE_SECONDS": "30"
   },
   "triggers": {
-    "crons": ["*/15 * * * *"]
+    "crons": ["*/15 * * * *", "7 3 * * *"]
   },
   "d1_databases": [
     {

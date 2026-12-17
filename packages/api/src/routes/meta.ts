@@ -10,13 +10,23 @@ import type { CapabilitiesResponse } from '../types';
 export const meta = new Hono<AppEnv>();
 
 meta.get('/health', async (c) => {
-  const version = c.env.API_VERSION ?? '0.1.0';
+  const version = c.env.API_VERSION ?? '0.2.0';
+  let d1 = false;
+  let r2 = false;
   try {
     await c.env.DB.prepare('SELECT 1').first();
-    return c.json({ ok: true, version });
-  } catch (error) {
-    return c.json({ ok: false, version, error: String(error) }, 500);
+    d1 = true;
+  } catch {
+    // Report the failed check without exposing internals.
   }
+  try {
+    await c.env.BUCKET.head('health');
+    r2 = true;
+  } catch {
+    // R2 connectivity or binding failure.
+  }
+  const ok = d1 && r2;
+  return c.json({ ok, version, checks: { d1, r2 } }, ok ? 200 : 503);
 });
 
 meta.get('/api/capabilities', (c) => {
@@ -61,8 +71,12 @@ meta.post('/api/setup', async (c) => {
     throw badRequest('invalid login name');
   }
   const role = body.role ?? 'admin';
-  if (!['read', 'write', 'admin'].includes(role)) {
+  if (role !== 'read' && role !== 'write' && role !== 'admin') {
     throw badRequest('invalid role');
+  }
+  const tokenName = body.tokenName ?? 'bootstrap';
+  if (!isValidName(tokenName)) {
+    throw badRequest('invalid token name');
   }
 
   const createdAt = nowIso();
@@ -78,7 +92,7 @@ meta.post('/api/setup', async (c) => {
     `INSERT INTO tokens (id, secret_hash, name, login, org, role, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, await sha256Hex(secret), body.tokenName ?? 'bootstrap', login, org, role, createdAt)
+    .bind(id, await sha256Hex(secret), tokenName, login, org, role, createdAt)
     .run();
 
   await c.env.DB.prepare(

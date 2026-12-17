@@ -26,9 +26,10 @@ state, checks actually run, and anything untested.
 - `packages/api/src/index.ts` — Hono app and error mapping.
 - `packages/api/src/routes/` — `meta` (capabilities, health, setup), `user`,
   `stacks`, `updates`, `crypto`, `insights` (`/api/v1` reads), `automation`
-  (dispatch, drift, `/api/v1`).
+  (dispatch, drift, `/api/v1`), `tokens`, `webhooks`, and `admin` (cleanup,
+  key rotation).
 - `packages/api/src/lib/` — auth, envelope crypto, R2 objects, gzip-aware body
-  parsing, ids, GitHub dispatch.
+  parsing, limits, ids, GitHub dispatch, webhooks, cleanup.
 - `packages/api/src/store.ts` — D1 row types and wire mapping.
 - `packages/api/migrations/` — ordered SQL, applied locally and remotely.
 - `packages/api/test/` — Vitest unit tests.

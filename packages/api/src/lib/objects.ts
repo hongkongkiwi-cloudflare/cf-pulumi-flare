@@ -17,14 +17,23 @@ export function versionKey(org: string, project: string, stack: string, version:
   return `versions/v1/${org}/${project}/${stack}/${version}.json`;
 }
 
+export function eventsPrefix(
+  org: string,
+  project: string,
+  stack: string,
+  updateId: string,
+): string {
+  return `events/v1/${org}/${project}/${stack}/${updateId}/`;
+}
+
 export function eventsKey(
   org: string,
   project: string,
   stack: string,
   updateId: string,
-  seq: number,
+  suffix: string,
 ): string {
-  return `events/v1/${org}/${project}/${stack}/${updateId}/${String(seq).padStart(6, '0')}.json`;
+  return `${eventsPrefix(org, project, stack, updateId)}${suffix}.json`;
 }
 
 export async function digest(bytes: Uint8Array): Promise<string> {

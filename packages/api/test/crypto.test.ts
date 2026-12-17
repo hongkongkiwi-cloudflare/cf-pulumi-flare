@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import {
+  base64ToBytes,
   loadMasterKey,
   masterKeyRing,
   unwrapKey,
@@ -69,6 +70,12 @@ describe('master key rotation', () => {
     const verified = await unwrapWithKeys([current], rewrapped, 'stack-a');
     expect(verified.index).toBe(0);
     expect([...verified.key]).toEqual([...dek]);
+  });
+});
+
+describe('base64 input', () => {
+  it('rejects malformed base64 as a bad request instead of crashing', () => {
+    expect(() => base64ToBytes('not base64!')).toThrow(/invalid base64/);
   });
 });
 

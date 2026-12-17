@@ -97,13 +97,22 @@ export function toStackSummary(
 
 export function toUpdateInfo(row: UpdateRowDb): UpdateInfo {
   const inProgress = row.status === 'running' || row.status === 'requested';
+  let result: UpdateInfo['result'] = (row.result as UpdateInfo['result']) ?? 'failed';
+  if (row.status === 'not started') {
+    result = 'not-started';
+  } else if (inProgress) {
+    result = 'in-progress';
+  } else if (!row.result) {
+    result =
+      row.status === 'succeeded' ? 'succeeded' : row.status === 'awaiting' ? 'awaiting' : 'failed';
+  }
   return {
     kind: row.kind as UpdateKind,
     startTime: Math.floor((Date.parse(row.started_at) || 0) / 1000),
     message: row.message ?? '',
     environment: parseJson<Record<string, string>>(row.environment, {}),
     config: {},
-    result: inProgress ? 'in-progress' : ((row.result as UpdateInfo['result']) ?? 'failed'),
+    result,
     endTime: row.finished_at ? Math.floor(Date.parse(row.finished_at) / 1000) : 0,
     version: row.version ?? 0,
     resourceChanges: parseJson<Record<string, number>>(row.resource_changes, {}),

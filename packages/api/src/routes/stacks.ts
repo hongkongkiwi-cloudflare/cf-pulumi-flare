@@ -1,3 +1,4 @@
+import type { Context } from 'hono';
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { authenticate, requireWrite } from '../lib/auth';
@@ -6,6 +7,7 @@ import { readJson } from '../lib/http';
 import { newId, nowIso } from '../lib/ids';
 import { isValidName } from '../lib/names';
 import { putDeployment, versionKey } from '../lib/objects';
+import { dispatchEvent } from '../lib/webhooks';
 import {
   audit,
   findStack,
@@ -25,6 +27,8 @@ interface CreateStackBody {
   state?: UntypedDeployment;
   config?: StackConfig;
 }
+
+type StackPrincipal = Awaited<ReturnType<typeof authenticate>>;
 
 function checkOrg(principalOrg: string, org: string): void {
   if (org !== principalOrg) {
@@ -55,18 +59,38 @@ async function storeInitialState(
   ]);
 }
 
-stacks.post('/api/stacks/:org/:project', async (c) => {
-  const principal = await authenticate(c);
-  requireWrite(principal);
-  const org = c.req.param('org');
-  const project = c.req.param('project');
+async function purgeStackData(c: Context<AppEnv>, stackId: string): Promise<void> {
+  const { results } = await c.env.DB.prepare('SELECT key FROM stack_versions WHERE stack_id = ?')
+    .bind(stackId)
+    .all<{ key: string }>();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM dispatches WHERE stack_id = ?').bind(stackId),
+    c.env.DB.prepare('DELETE FROM update_leases WHERE stack_id = ?').bind(stackId),
+    c.env.DB.prepare('DELETE FROM stack_versions WHERE stack_id = ?').bind(stackId),
+    c.env.DB.prepare('DELETE FROM updates WHERE stack_id = ?').bind(stackId),
+    c.env.DB.prepare('DELETE FROM stack_keys WHERE stack_id = ?').bind(stackId),
+  ]);
+  if (results.length > 0) {
+    try {
+      await c.env.BUCKET.delete(results.map((row) => row.key));
+    } catch (error) {
+      console.error('failed to remove old stack versions from R2', error);
+    }
+  }
+}
+
+async function createStack(
+  c: Context<AppEnv>,
+  principal: StackPrincipal,
+  org: string,
+  project: string,
+  stackName: string,
+  body: CreateStackBody,
+): Promise<StackRow> {
   checkOrg(principal.org, org);
   if (!isValidName(project)) {
     throw badRequest('invalid project name');
   }
-
-  const body = await readJson<CreateStackBody>(c).catch(() => ({}) as CreateStackBody);
-  const stackName = body.stackName;
   if (!isValidName(stackName)) {
     throw badRequest('invalid stack name');
   }
@@ -82,10 +106,15 @@ stacks.post('/api/stacks/:org/:project', async (c) => {
   const config = JSON.stringify(body.config ?? {});
 
   if (existing) {
+    await purgeStackData(c, id);
     await c.env.DB.prepare(
-      `UPDATE stacks SET deleted_at = NULL, tags = ?, config = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE stacks
+          SET deleted_at = NULL, tags = ?, config = ?, version = 0, created_at = ?, updated_at = ?,
+              deploy_repo = NULL, deploy_workflow = NULL, drift_enabled = 0, drift_status = NULL,
+              drift_checked_at = NULL, drift_summary = NULL
+        WHERE id = ?`,
     )
-      .bind(tags, config, now, id)
+      .bind(tags, config, now, now, id)
       .run();
   } else {
     await c.env.DB.prepare(
@@ -107,7 +136,30 @@ stacks.post('/api/stacks/:org/:project', async (c) => {
   await audit(c.env.DB, org, principal.login, 'stack.create', `${org}/${project}/${stackName}`, {
     token: principal.tokenId,
   });
+  await dispatchEvent(c, {
+    event: 'stack.create',
+    org,
+    project,
+    stack: stackName,
+    actor: principal.login,
+    tokenId: principal.tokenId,
+    data: { version: body.state?.deployment ? 1 : 0 },
+  });
+  return row;
+}
 
+stacks.post('/api/stacks/:org/:project', async (c) => {
+  const principal = await authenticate(c);
+  requireWrite(principal);
+  const body = await readJson<CreateStackBody>(c).catch(() => ({}) as CreateStackBody);
+  await createStack(
+    c,
+    principal,
+    c.req.param('org'),
+    c.req.param('project'),
+    body.stackName ?? '',
+    body,
+  );
   return c.json({});
 });
 
@@ -115,36 +167,15 @@ stacks.post('/api/stacks/:org/:project', async (c) => {
 stacks.post('/api/stacks/:org', async (c) => {
   const principal = await authenticate(c);
   requireWrite(principal);
-  const org = c.req.param('org');
-  checkOrg(principal.org, org);
   const body = await readJson<CreateStackBody>(c).catch(() => ({}) as CreateStackBody);
-  if (!isValidName(body.projectName) || !isValidName(body.stackName)) {
-    throw badRequest('invalid project or stack name');
-  }
-
-  const existing = await findStack(c.env.DB, org, body.projectName, body.stackName);
-  if (existing) {
-    throw conflict('stack already exists');
-  }
-
-  const now = nowIso();
-  const id = newId();
-  await c.env.DB.prepare(
-    `INSERT INTO stacks (id, org, project, stack, tags, config, version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-  )
-    .bind(
-      id,
-      org,
-      body.projectName,
-      body.stackName,
-      JSON.stringify(body.tags ?? {}),
-      JSON.stringify(body.config ?? {}),
-      now,
-      now,
-    )
-    .run();
-
+  await createStack(
+    c,
+    principal,
+    c.req.param('org'),
+    body.projectName ?? '',
+    body.stackName ?? '',
+    body,
+  );
   return c.json({});
 });
 
@@ -198,10 +229,34 @@ stacks.delete('/api/stacks/:org/:project/:stack', async (c) => {
   if (!row) {
     throw notFound('stack not found');
   }
+  const now = nowIso();
+  await c.env.DB.prepare(
+    `UPDATE update_leases SET closed_at = ?
+      WHERE stack_id = ? AND closed_at IS NULL AND expires_at <= ?`,
+  )
+    .bind(now, row.id, now)
+    .run();
+  const open = await c.env.DB.prepare(
+    'SELECT update_id FROM update_leases WHERE stack_id = ? AND closed_at IS NULL LIMIT 1',
+  )
+    .bind(row.id)
+    .first();
+  if (open) {
+    throw conflict('an update is in progress for this stack');
+  }
   await c.env.DB.prepare('UPDATE stacks SET deleted_at = ?, updated_at = ? WHERE id = ?')
-    .bind(nowIso(), nowIso(), row.id)
+    .bind(now, now, row.id)
     .run();
   await audit(c.env.DB, org, principal.login, 'stack.delete', `${org}/${project}/${stack}`, {});
+  await dispatchEvent(c, {
+    event: 'stack.delete',
+    org,
+    project,
+    stack,
+    actor: principal.login,
+    tokenId: principal.tokenId,
+    data: {},
+  });
   return c.json({});
 });
 
@@ -256,8 +311,8 @@ stacks.post('/api/stacks/:org/:project/:stack/rename', async (c) => {
   if (!isValidName(newStack) || !isValidName(newProject)) {
     throw badRequest('invalid new stack name');
   }
-  const target = await findStack(c.env.DB, org, newProject, newStack);
-  if (target) {
+  const target = await findStack(c.env.DB, org, newProject, newStack, true);
+  if (target && target.id !== row.id) {
     throw conflict('target stack already exists');
   }
 
@@ -267,6 +322,15 @@ stacks.post('/api/stacks/:org/:project/:stack/rename', async (c) => {
   await audit(c.env.DB, org, principal.login, 'stack.rename', `${org}/${project}/${stack}`, {
     newProject,
     newStack,
+  });
+  await dispatchEvent(c, {
+    event: 'stack.rename',
+    org,
+    project: newProject,
+    stack: newStack,
+    actor: principal.login,
+    tokenId: principal.tokenId,
+    data: { oldProject: project, oldStack: stack, newProject, newStack },
   });
   return c.json({});
 });

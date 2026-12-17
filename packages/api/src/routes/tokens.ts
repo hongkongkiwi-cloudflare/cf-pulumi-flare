@@ -4,6 +4,7 @@ import { authenticate, createAccessToken, sha256Hex } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { readJson } from '../lib/http';
 import { nowIso, randomToken, tokenId } from '../lib/ids';
+import { isValidName } from '../lib/names';
 import { audit } from '../store';
 
 export const tokens = new Hono<AppEnv>();
@@ -24,13 +25,19 @@ tokens.post('/api/v1/tokens', async (c) => {
   const body = await readJson<{ name?: string; role?: string; login?: string }>(c).catch(
     () => ({}) as { name?: string; role?: string; login?: string },
   );
-  const name = (body.name ?? 'token').slice(0, 80);
+  const name = (body.name ?? 'token').trim();
+  if (!isValidName(name)) {
+    throw badRequest('invalid token name');
+  }
   const requestedRole = body.role ?? 'write';
   if (!isRole(requestedRole)) {
     throw badRequest('role must be read, write, or admin');
   }
   const role: Role = requestedRole;
-  const login = (body.login ?? principal.login).slice(0, 80);
+  const login = (body.login ?? principal.login).trim();
+  if (!isValidName(login)) {
+    throw badRequest('invalid token login');
+  }
 
   const id = tokenId();
   const secret = randomToken(32);
@@ -96,9 +103,11 @@ tokens.patch('/api/v1/tokens/:id', async (c) => {
   const body = await readJson<{ name?: string; role?: string }>(c).catch(
     () => ({}) as { name?: string; role?: string },
   );
-  const target = await c.env.DB.prepare('SELECT id, org, role, name FROM tokens WHERE id = ?')
+  const target = await c.env.DB.prepare(
+    'SELECT id, org, role, name, revoked_at FROM tokens WHERE id = ?',
+  )
     .bind(id)
-    .first<{ id: string; org: string; role: string; name: string }>();
+    .first<{ id: string; org: string; role: string; name: string; revoked_at: string | null }>();
   if (!target || target.org !== principal.org) {
     throw notFound('token not found');
   }
@@ -106,7 +115,11 @@ tokens.patch('/api/v1/tokens/:id', async (c) => {
   if (!isRole(role)) {
     throw badRequest('role must be read, write, or admin');
   }
-  if (role !== 'admin' && target.role === 'admin') {
+  const name = body.name === undefined ? target.name : body.name.trim();
+  if (!isValidName(name)) {
+    throw badRequest('invalid token name');
+  }
+  if (!target.revoked_at && role !== 'admin' && target.role === 'admin') {
     const admins = await c.env.DB.prepare(
       `SELECT COUNT(*) AS count FROM tokens
         WHERE org = ? AND role = 'admin' AND revoked_at IS NULL`,
@@ -118,7 +131,7 @@ tokens.patch('/api/v1/tokens/:id', async (c) => {
     }
   }
   await c.env.DB.prepare('UPDATE tokens SET name = ?, role = ? WHERE id = ?')
-    .bind((body.name ?? target.name).slice(0, 80), role, id)
+    .bind(name, role, id)
     .run();
   await audit(c.env.DB, principal.org, principal.login, 'token.update', id, { role });
   return c.json({ updated: true, id, role });
